@@ -1,2 +1,2 @@
-# xbpwar
+# xbpware
 sıfır bi client değildir
