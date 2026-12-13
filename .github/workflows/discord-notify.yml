@@ -1,0 +1,88 @@
+
+name: Discord Bildirim
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          
+          fetch-depth: 0
+
+      - name: Send commit to Discord
+        
+        continue-on-error: true
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual run' }}
+          AUTHOR: ${{ github.repository_owner }}
+          HASH: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          URL: ${{ format('{0}/{1}/commit/{2}', github.server_url, github.repository, github.sha) }}
+          TIMESTAMP: ${{ github.event.head_commit.timestamp }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK:-}" ]; then
+            echo "DISCORD_WEBHOOK secret is not set; skipping."
+            exit 0
+          fi
+
+          # DeÄŸiÅŸen dosyalarÄ± topla: + eklendi, ~ deÄŸiÅŸti, - silindi, > taÅŸÄ±ndÄ±
+          if [ -n "${BEFORE:-}" ] \
+            && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+            && git rev-parse --verify --quiet "$BEFORE" >/dev/null; then
+            DIFF_CMD=(git diff --name-status "$BEFORE" "$HASH")
+          else
+            DIFF_CMD=(git show --name-status --format= "$HASH")
+          fi
+
+          CHANGES="$("${DIFF_CMD[@]}" | while IFS=$'\t' read -r status path rest; do
+            case "$status" in
+              A*) echo "+ $path" ;;
+              M*) echo "~ $path" ;;
+              D*) echo "- $path" ;;
+              R*) echo "> $rest" ;;
+              *)  echo "? $path" ;;
+            esac
+          done)"
+
+          # Commit mesajÄ± + dosya listesi tek alanda.
+          BODY="$COMMIT_MSG"
+          if [ -n "$CHANGES" ]; then
+            BODY="${BODY}"$'\n\n'"${CHANGES}"
+          fi
+
+          # jq ile JSON: tÄ±rnak/backtick/emoji JSON'u bozamaz.
+          # Discord alan sÄ±nÄ±rÄ± 1024; gÃ¼venli tarafta 1000 karakterde kes.
+          PAYLOAD="$(jq -n \
+            --arg author "$AUTHOR" \
+            --arg url "$URL" \
+            --arg hash "\`$HASH\`" \
+            --arg body "$BODY" \
+            --arg ts "$TIMESTAMP" \
+            '{username: "Github", avatar_url: "https://github.com/fluidicon.png", embeds: [{
+              author: {name: $author},
+              title: "1 new commit",
+              url: $url,
+              color: 5814783,
+              fields: [
+                {name: "hash", value: $hash},
+                {name: "commit", value: ($body | if length > 1000 then .[0:1000] + "â€¦" else . end)}
+              ]
+            } + (if $ts != "" then {timestamp: $ts} else {} end)]}')"
+
+          curl -fsS -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK" >/dev/null
+          echo "Discord message sent."
