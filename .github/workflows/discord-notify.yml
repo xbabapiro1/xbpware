@@ -1,4 +1,5 @@
 
+
 name: Discord Bildirim
 
 on:
@@ -15,23 +16,17 @@ jobs:
     timeout-minutes: 5
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          
-          fetch-depth: 0
-
       - name: Send commit to Discord
-        
+    
         continue-on-error: true
         shell: bash
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual run' }}
-          AUTHOR: ${{ github.repository_owner }}
+          AUTHOR: ${{ github.event.head_commit.author.name || github.actor }}
           HASH: ${{ github.sha }}
-          BEFORE: ${{ github.event.before }}
-          URL: ${{ format('{0}/{1}/commit/{2}', github.server_url, github.repository, github.sha) }}
+          COMMITS_JSON: ${{ toJSON(github.event.commits) }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           TIMESTAMP: ${{ github.event.head_commit.timestamp }}
         run: |
           set -euo pipefail
@@ -40,47 +35,36 @@ jobs:
             exit 0
           fi
 
-          # DeÄŸiÅŸen dosyalarÄ± topla: + eklendi, ~ deÄŸiÅŸti, - silindi, > taÅŸÄ±ndÄ±
-          if [ -n "${BEFORE:-}" ] \
-            && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
-            && git rev-parse --verify --quiet "$BEFORE" >/dev/null; then
-            DIFF_CMD=(git diff --name-status "$BEFORE" "$HASH")
+          # KaÃ§ commit push edildi? (manuel Ã§alÄ±ÅŸtÄ±rmada event.commits yok -> 1)
+          COUNT="$(printf '%s' "${COMMITS_JSON:-[]}" | jq 'if length == 0 then 1 else length end' 2>/dev/null || echo 1)"
+          if [ "$COUNT" = "1" ]; then
+            TITLE="1 new commit"
           else
-            DIFF_CMD=(git show --name-status --format= "$HASH")
+            TITLE="$COUNT new commits"
           fi
 
-          CHANGES="$("${DIFF_CMD[@]}" | while IFS=$'\t' read -r status path rest; do
-            case "$status" in
-              A*) echo "+ $path" ;;
-              M*) echo "~ $path" ;;
-              D*) echo "- $path" ;;
-              R*) echo "> $rest" ;;
-              *)  echo "? $path" ;;
-            esac
-          done)"
-
-          # Commit mesajÄ± + dosya listesi tek alanda.
-          BODY="$COMMIT_MSG"
-          if [ -n "$CHANGES" ]; then
-            BODY="${BODY}"$'\n\n'"${CHANGES}"
-          fi
+          SHORT="${HASH:0:7}"
+          RELEASE="[$SHORT]($REPO_URL/commit/$HASH)"
 
           # jq ile JSON: tÄ±rnak/backtick/emoji JSON'u bozamaz.
           # Discord alan sÄ±nÄ±rÄ± 1024; gÃ¼venli tarafta 1000 karakterde kes.
           PAYLOAD="$(jq -n \
             --arg author "$AUTHOR" \
-            --arg url "$URL" \
+            --arg title "$TITLE" \
+            --arg url "$REPO_URL/commit/$HASH" \
             --arg hash "\`$HASH\`" \
-            --arg body "$BODY" \
+            --arg msg "$COMMIT_MSG" \
+            --arg release "$RELEASE" \
             --arg ts "$TIMESTAMP" \
             '{username: "Github", avatar_url: "https://github.com/fluidicon.png", embeds: [{
               author: {name: $author},
-              title: "1 new commit",
+              title: $title,
               url: $url,
               color: 5814783,
               fields: [
                 {name: "hash", value: $hash},
-                {name: "commit", value: ($body | if length > 1000 then .[0:1000] + "â€¦" else . end)}
+                {name: "commit", value: ($msg | if length > 1000 then .[0:1000] + "â€¦" else . end)},
+                {name: "release", value: $release}
               ]
             } + (if $ts != "" then {timestamp: $ts} else {} end)]}')"
 
