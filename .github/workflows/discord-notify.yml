@@ -1,4 +1,10 @@
-
+# xbpware (public) reposuna gelen commit'leri chinaclient tarzÄ±
+# Discord mesajÄ± olarak bildirir ve commit mesajÄ±nÄ± Release notuna yazar.
+#
+# GÃ¶rÃ¼nÃ¼m: Github / author / "1 new commit" / hash / commit / release
+# Kaynak kod private repoda kalÄ±r; build yapÄ±lmaz, dosya yÃ¼klenmez.
+#
+# Secret: DISCORD_WEBHOOK = Discord kanal webhook URL'si
 
 name: Discord Bildirim
 
@@ -8,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   notify:
@@ -16,8 +22,33 @@ jobs:
     timeout-minutes: 5
 
     steps:
+      - name: Set release tag
+        id: tag
+        shell: bash
+        run: echo "tag=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update release
+        # Release oluÅŸturamazsa Discord bildirimi yine de gitsin.
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          BODY: ${{ github.event.head_commit.message || 'Manual run' }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes "$BODY"
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --notes "$BODY" \
+              --latest
+          fi
+
       - name: Send commit to Discord
-    
+        # Webhook bozuksa push'u asla engellemesin.
         continue-on-error: true
         shell: bash
         env:
@@ -28,6 +59,7 @@ jobs:
           COMMITS_JSON: ${{ toJSON(github.event.commits) }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           TIMESTAMP: ${{ github.event.head_commit.timestamp }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK:-}" ]; then
@@ -43,8 +75,7 @@ jobs:
             TITLE="$COUNT new commits"
           fi
 
-          SHORT="${HASH:0:7}"
-          RELEASE="[$SHORT]($REPO_URL/commit/$HASH)"
+          RELEASE="[$TAG]($REPO_URL/releases/tag/$TAG)"
 
           # jq ile JSON: tÄ±rnak/backtick/emoji JSON'u bozamaz.
           # Discord alan sÄ±nÄ±rÄ± 1024; gÃ¼venli tarafta 1000 karakterde kes.
