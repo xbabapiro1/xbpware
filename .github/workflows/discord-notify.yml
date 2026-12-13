@@ -1,23 +1,20 @@
-# xbpware (public) reposuna gelen commit'leri chinaclient tarzÄ±
-# Discord mesajÄ± olarak bildirir ve commit mesajÄ±nÄ± Release notuna yazar.
-#
-# GÃ¶rÃ¼nÃ¼m: Github / author / "1 new commit" / hash / commit / release
-# Kaynak kod private repoda kalÄ±r; build yapÄ±lmaz, dosya yÃ¼klenmez.
-#
-# Secret: DISCORD_WEBHOOK = Discord kanal webhook URL'si
-
 name: Discord Bildirim
 
 on:
   push:
     branches: [ main ]
+  release:
+    types: [ published ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   notify:
+    if: github.event_name != 'release'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -28,7 +25,6 @@ jobs:
         run: echo "tag=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
       - name: Create or update release
-        # Release oluÅŸturamazsa Discord bildirimi yine de gitsin.
         continue-on-error: true
         shell: bash
         env:
@@ -48,7 +44,6 @@ jobs:
           fi
 
       - name: Send commit to Discord
-        # Webhook bozuksa push'u asla engellemesin.
         continue-on-error: true
         shell: bash
         env:
@@ -67,7 +62,6 @@ jobs:
             exit 0
           fi
 
-          # KaÃ§ commit push edildi? (manuel Ã§alÄ±ÅŸtÄ±rmada event.commits yok -> 1)
           COUNT="$(printf '%s' "${COMMITS_JSON:-[]}" | jq 'if length == 0 then 1 else length end' 2>/dev/null || echo 1)"
           if [ "$COUNT" = "1" ]; then
             TITLE="1 new commit"
@@ -77,8 +71,6 @@ jobs:
 
           RELEASE="[$TAG]($REPO_URL/releases/tag/$TAG)"
 
-          # jq ile JSON: tÄ±rnak/backtick/emoji JSON'u bozamaz.
-          # Discord alan sÄ±nÄ±rÄ± 1024; gÃ¼venli tarafta 1000 karakterde kes.
           PAYLOAD="$(jq -n \
             --arg author "$AUTHOR" \
             --arg title "$TITLE" \
@@ -94,10 +86,74 @@ jobs:
               color: 5814783,
               fields: [
                 {name: "hash", value: $hash},
-                {name: "commit", value: ($msg | if length > 1000 then .[0:1000] + "â€¦" else . end)},
+                {name: "commit", value: ($msg | if length > 1000 then .[0:1000] + "…" else . end)},
                 {name: "release", value: $release}
               ]
             } + (if $ts != "" then {timestamp: $ts} else {} end)]}')"
 
           curl -fsS -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK" >/dev/null
           echo "Discord message sent."
+
+  release-notify:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Send release to Discord
+        continue-on-error: true
+        shell: bash
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTHOR: ${{ github.event.release.author.login }}
+          TAG: ${{ github.event.release.tag_name }}
+          NAME: ${{ github.event.release.name }}
+          BODY: ${{ github.event.release.body }}
+          URL: ${{ github.event.release.html_url }}
+          TIMESTAMP: ${{ github.event.release.published_at }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK:-}" ]; then
+            echo "DISCORD_WEBHOOK secret is not set; skipping."
+            exit 0
+          fi
+
+          if [[ "$TAG" =~ ^[0-9a-f]{7}$ ]]; then
+            echo "Auto release $TAG; commit notification already sent. Skipping."
+            exit 0
+          fi
+
+          COMMIT_SHA="$(gh api "repos/${REPO:-}/commits/${TAG}" --jq .sha 2>/dev/null || echo "")"
+
+          MSG="$NAME"
+          if [ -n "$BODY" ] && [ "$BODY" != "$NAME" ]; then
+            MSG="${MSG}"$'\n\n'"${BODY}"
+          fi
+          if [ -z "$MSG" ]; then
+            MSG="$TAG"
+          fi
+
+          PAYLOAD="$(jq -n \
+            --arg author "$AUTHOR" \
+            --arg url "$URL" \
+            --arg hash "\`${COMMIT_SHA}\`" \
+            --arg msg "$MSG" \
+            --arg tag "$TAG" \
+            --arg release "[$TAG]($URL)" \
+            --arg ts "$TIMESTAMP" \
+            '{username: "Github", avatar_url: "https://github.com/fluidicon.png", embeds: [{
+              author: {name: $author},
+              title: "1 new release",
+              url: $url,
+              color: 5814783,
+              fields: [
+                {name: "hash", value: $hash},
+                {name: "commit", value: ($msg | if length > 1000 then .[0:1000] + "…" else . end)},
+                {name: "release", value: $release}
+              ]
+            } + (if $ts != "" then {timestamp: $ts} else {} end)]}')"
+
+          curl -fsS -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK" >/dev/null
+          echo "Discord release message sent."
